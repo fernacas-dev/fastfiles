@@ -1,7 +1,8 @@
 #ifndef FF_APP_H
 #define FF_APP_H
 
-#include <SDL3/SDL.h>
+#include <fast/status.h>
+#include <fast/x11.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -9,6 +10,10 @@
 #include "config.h"
 #include "font.h"
 #include "fs.h"
+#include "gfx.h"
+
+#define FF_WIN_W 1000
+#define FF_WIN_H 650
 
 enum ff_focus {
     FF_FOCUS_FILES = 0,
@@ -44,9 +49,14 @@ struct ff_sidebar_item {
     char path[1024];
 };
 
+enum ff_view { FF_VIEW_GRID = 0, FF_VIEW_LIST, FF_VIEW_DETAIL };
+enum ff_sort { FF_SORT_NAME = 0, FF_SORT_SIZE, FF_SORT_MODIFIED, FF_SORT_KIND };
+
 struct ff_app {
-    SDL_Window *window;
-    SDL_Renderer *renderer;
+    FastX11 *x;
+    FastXWindow *win;
+    FastCanvas *canvas; /* fijado en ui_draw */
+    xcb_atom_t wm_delete;
     ff_font_t *font;
     ff_font_t *font_small;
 
@@ -65,6 +75,10 @@ struct ff_app {
     float scroll_offset;
 
     bool show_hidden;
+    enum ff_view view;
+    enum ff_sort sort_by;
+    bool sort_desc;
+    char config_path[1024]; /* archivo donde se guarda la vista; vacío si no hay */
     char search[256];
 
     struct ff_history history;
@@ -84,12 +98,15 @@ struct ff_app {
     int menu_y;
     int menu_target; /* entry index or -1 for empty space */
 
-    char status_msg[512];
+    FastStatus status; /* mensaje de estado; caduca solo */
 
     struct ff_sidebar_item sidebar[8];
     size_t sidebar_count;
 
     bool dirty;
+    int ptr_x;     /* puntero, en coordenadas de la ventana (para el resalte) */
+    int ptr_y;
+    bool ptr_in;   /* el puntero está dentro de la ventana */
     bool quit;
     int win_w;
     int win_h;
@@ -109,6 +126,9 @@ int ff_app_refresh(struct ff_app *app);
 void ff_app_clear_selection(struct ff_app *app);
 void ff_app_select_only(struct ff_app *app, size_t idx);
 void ff_app_select_all(struct ff_app *app);
+void ff_app_set_view(struct ff_app *app, enum ff_view view);
+void ff_app_remember_dir(struct ff_app *app);
+void ff_app_sort_by(struct ff_app *app, enum ff_sort by);
 bool ff_app_is_selected(const struct ff_app *app, size_t idx);
 const struct ff_entry *ff_app_cursor_entry(const struct ff_app *app);
 
@@ -122,6 +142,10 @@ int ff_app_rename_index(struct ff_app *app, size_t idx, const char *new_name);
 int ff_app_delete_selected(struct ff_app *app);
 int ff_app_open_index(struct ff_app *app, size_t idx);
 int ff_app_open_file_external(const char *path);
+/* Comprimidos reconocibles por el nombre (.zip, .tar, .tar.gz, .tgz, .tar.xz, .txz, .tar.bz2, .tbz2). */
+bool ff_app_is_archive(const struct ff_app *app, size_t idx);
+/* Extrae en una carpeta nueva con el nombre sin extensión, junto al archivo. En segundo plano. */
+int ff_app_extract_archive(struct ff_app *app, size_t idx);
 
 void ff_app_set_status(struct ff_app *app, const char *msg);
 void ff_app_set_error(struct ff_app *app, const char *title, const char *detail);

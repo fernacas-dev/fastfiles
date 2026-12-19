@@ -7,31 +7,41 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 option(FF_SANITIZERS "Enable ASan+UBSan" OFF)
 
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(SDL3 REQUIRED sdl3)
-pkg_check_modules(FREETYPE REQUIRED freetype2)
+# libfast (ventana/entrada X11 y fuentes FreeType, sin SDL). Por defecto se usa la
+# copia del monorepo OSDEV; si está en otra carpeta, pase -DFF_LIBFAST_DIR=/ruta/libfast.
+set(FF_LIBFAST_DIR "$ENV{HOME}/OSDEV/libfast" CACHE PATH
+    "Carpeta de libfast (contiene su CMakeLists.txt)")
+if(NOT TARGET fast-x11)
+    if(NOT EXISTS "${FF_LIBFAST_DIR}/CMakeLists.txt")
+        message(FATAL_ERROR "No encuentro libfast en ${FF_LIBFAST_DIR}. Use -DFF_LIBFAST_DIR=/ruta/a/libfast")
+    endif()
+    get_filename_component(FF_MONOREPO "${FF_LIBFAST_DIR}/.." ABSOLUTE)
+    if(EXISTS "${FF_MONOREPO}/cmake/FastDefaults.cmake")
+        include("${FF_MONOREPO}/cmake/FastDefaults.cmake")
+    endif()
+    add_subdirectory("${FF_LIBFAST_DIR}" "${CMAKE_BINARY_DIR}/libfast")
+endif()
 
-add_executable(fastfiles
-    src/main.c
+set(FF_LIB_SOURCES
     src/app.c
     src/fs.c
     src/ui.c
     src/input.c
     src/config.c
     src/font.c
+    src/gfx.c
+    src/icons.c
 )
 
-target_include_directories(fastfiles PRIVATE src ${SDL3_INCLUDE_DIRS} ${FREETYPE_INCLUDE_DIRS})
+add_executable(fastfiles src/main.c ${FF_LIB_SOURCES})
+
+target_include_directories(fastfiles PRIVATE src)
 target_compile_definitions(fastfiles PRIVATE _POSIX_C_SOURCE=200809L _DEFAULT_SOURCE)
-target_link_directories(fastfiles PRIVATE ${SDL3_LIBRARY_DIRS} ${FREETYPE_LIBRARY_DIRS})
-target_link_libraries(fastfiles PRIVATE ${SDL3_LIBRARIES} ${FREETYPE_LIBRARIES} m)
+target_link_libraries(fastfiles PRIVATE fast-x11 fast m)
 
 target_compile_options(fastfiles PRIVATE
-    -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Wformat=2
+    -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Wformat=2 -Werror
 )
-# -Werror enforced for regular builds but not forced here to keep bootstrap simple;
-# CI/dev can add -Werror. We enable it:
-target_compile_options(fastfiles PRIVATE -Werror)
 
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     target_compile_options(fastfiles PRIVATE -O0 -g -fno-omit-frame-pointer)
@@ -56,21 +66,17 @@ if(FF_SANITIZERS)
 endif()
 add_test(NAME fs_tests COMMAND test_fs)
 
-# App-layer test (needs SDL3+FreeType; runs headless via offscreen driver)
-add_executable(test_app tests/test_app.c src/app.c src/fs.c src/config.c src/font.c)
-target_include_directories(test_app PRIVATE src ${SDL3_INCLUDE_DIRS} ${FREETYPE_INCLUDE_DIRS})
+# Prueba de la capa de aplicación: necesita una pantalla X11 (DISPLAY). Sin ella se omite.
+add_executable(test_app tests/test_app.c ${FF_LIB_SOURCES})
+target_include_directories(test_app PRIVATE src)
 target_compile_definitions(test_app PRIVATE _POSIX_C_SOURCE=200809L _DEFAULT_SOURCE)
-target_link_directories(test_app PRIVATE ${SDL3_LIBRARY_DIRS} ${FREETYPE_LIBRARY_DIRS})
-target_link_libraries(test_app PRIVATE ${SDL3_LIBRARIES} ${FREETYPE_LIBRARIES} m)
+target_link_libraries(test_app PRIVATE fast-x11 fast m)
 target_compile_options(test_app PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Wformat=2 -Werror -O0 -g)
 if(FF_SANITIZERS)
     target_compile_options(test_app PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     target_link_options(test_app PRIVATE -fsanitize=address,undefined)
 endif()
 add_test(NAME app_tests COMMAND test_app)
-# SDL_Init leaks benign third-party singletons (dbus/drm); suppress only those.
-set_tests_properties(app_tests PROPERTIES
-    ENVIRONMENT "LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/tests/lsan.supp")
 
 install(TARGETS fastfiles DESTINATION bin)
 install(FILES fastfiles.desktop DESTINATION share/applications)

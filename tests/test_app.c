@@ -1,6 +1,6 @@
 /* Headless test of the app layer (app.c).
  *
- * Runs with SDL_VIDEODRIVER=offscreen so no display is needed.
+ * Necesita una pantalla X11 (DISPLAY, p. ej. Xvnc). Sin ella se omite.
  * Exercises: init, refresh, navigate, back/forward/up, selection,
  * clipboard copy/cut/paste, create folder, rename, delete, search
  * filter and hidden toggle. Uses only tmp dirs, never the real HOME
@@ -86,12 +86,10 @@ int main(void)
     write_file(a1, "1");
     write_file(a2, "2");
 
-    (void)setenv("SDL_VIDEODRIVER", "offscreen", 1);
-
     struct ff_app app;
     memset(&app, 0, sizeof(app));
     if (ff_app_init(&app, "/nonexistent-ff-config-xyz", tmp) != 0) {
-        printf("SKIP: ff_app_init failed (no video driver or font?)\n");
+        printf("SKIP: ff_app_init failed (sin pantalla X11 o sin fuente)\n");
         return 0;
     }
 

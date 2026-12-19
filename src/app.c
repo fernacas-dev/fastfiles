@@ -1,5 +1,6 @@
 #include "app.h"
 #include "fs.h"
+#include "icons.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -7,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -68,7 +70,7 @@ void ff_app_mark_dirty(struct ff_app *app)
 
 void ff_app_set_status(struct ff_app *app, const char *msg)
 {
-    snprintf(app->status_msg, sizeof(app->status_msg), "%s", msg ? msg : "");
+    fast_status_set(&app->status, msg ? msg : "", 0);
     ff_app_mark_dirty(app);
 }
 
@@ -123,6 +125,13 @@ static char *resolve_start(const char *start)
     return strdup(home && home[0] ? home : "/");
 }
 
+/* Carpeta recordada: solo si sigue existiendo y es un directorio. */
+static bool last_dir_ok(const char *path)
+{
+    struct stat st;
+    return path[0] != '\0' && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
 int ff_app_init(struct ff_app *app, const char *config_path_override, const char *start_path)
 {
     memset(app, 0, sizeof(*app));
@@ -134,48 +143,71 @@ int ff_app_init(struct ff_app *app, const char *config_path_override, const char
         cfg_to_load = cfgpath;
     }
     ff_config_load(&app->cfg, cfg_to_load);
+    if (cfg_to_load) {
+        snprintf(app->config_path, sizeof(app->config_path), "%s", cfg_to_load);
+    }
     app->show_hidden = app->cfg.show_hidden;
+    app->view = strcmp(app->cfg.view, "list") == 0     ? FF_VIEW_LIST
+                : strcmp(app->cfg.view, "detail") == 0 ? FF_VIEW_DETAIL
+                                                        : FF_VIEW_GRID;
+    app->sort_by = FF_SORT_NAME;
 
+    if ((!start_path || !start_path[0]) && last_dir_ok(app->cfg.last_path)) {
+        start_path = app->cfg.last_path;
+    }
     app->current_path = resolve_start(start_path);
     if (!app->current_path) {
         return -1;
     }
 
-    if (!SDL_Init(SDL_INIT_VIDEO)) {
-        fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
+    app->x = fast_x11_open(NULL);
+    if (!app->x) {
+        fprintf(stderr, "FastFiles: no se puede abrir la pantalla X11 (defina DISPLAY)\n");
         free(app->current_path);
         return -1;
     }
-    app->window = SDL_CreateWindow("FastFiles", 1000, 650,
-                                   SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
-    if (!app->window) {
-        fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
-        SDL_Quit();
+    app->win = fast_xwin_create(app->x, 120, 120, FF_WIN_W, FF_WIN_H, false);
+    if (!app->win) {
+        fprintf(stderr, "FastFiles: no se puede crear la ventana\n");
+        fast_x11_close(app->x);
+        app->x = NULL;
         free(app->current_path);
         return -1;
     }
-    app->renderer = SDL_CreateRenderer(app->window, NULL);
-    if (!app->renderer) {
-        fprintf(stderr, "SDL_CreateRenderer failed: %s\n", SDL_GetError());
-        SDL_DestroyWindow(app->window);
-        SDL_Quit();
-        free(app->current_path);
-        return -1;
-    }
-    SDL_SetRenderVSync(app->renderer, 1);
+    xcb_connection_t *conn = fast_x11_conn(app->x);
+    xcb_window_t wid = fast_xwin_id(app->win);
+    uint32_t mask = XCB_EVENT_MASK_EXPOSURE | XCB_EVENT_MASK_KEY_PRESS |
+                    XCB_EVENT_MASK_BUTTON_PRESS | XCB_EVENT_MASK_BUTTON_RELEASE |
+                    XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_POINTER_MOTION |
+                    XCB_EVENT_MASK_LEAVE_WINDOW;
+    xcb_change_window_attributes(conn, wid, XCB_CW_EVENT_MASK, &mask);
+    /* Identidad para el panel de FastWM y cierre por WM_DELETE_WINDOW. */
+    static const char cls[] = "fastfiles\0FastFiles\0";
+    xcb_change_property(conn, XCB_PROP_MODE_REPLACE, wid, XCB_ATOM_WM_CLASS, XCB_ATOM_STRING, 8,
+                        (uint32_t)sizeof cls, cls);
+    static const char title[] = "FastFiles";
+    xcb_change_property(conn, XCB_PROP_MODE_REPLACE, wid, fast_x11_atom(app->x, "_NET_WM_NAME"),
+                        fast_x11_atom(app->x, "UTF8_STRING"), 8, (uint32_t)(sizeof title - 1),
+                        title);
+    app->wm_delete = fast_x11_atom(app->x, "WM_DELETE_WINDOW");
+    xcb_atom_t proto = fast_x11_atom(app->x, "WM_PROTOCOLS");
+    xcb_change_property(conn, XCB_PROP_MODE_REPLACE, wid, proto, XCB_ATOM_ATOM, 32, 1,
+                        &app->wm_delete);
+    app->canvas = fast_xwin_canvas(app->win);
 
     const char *fpath = app->cfg.font_path[0] ? app->cfg.font_path : ff_find_font();
     if (!fpath) {
         fprintf(stderr, "No font found. Install DejaVuSans.\n");
-        SDL_DestroyRenderer(app->renderer);
-        SDL_DestroyWindow(app->window);
-        SDL_Quit();
+        fast_xwin_destroy(app->win);
+        fast_x11_close(app->x);
+        app->win = NULL;
+        app->x = NULL;
         free(app->current_path);
         return -1;
     }
-    app->font = ff_font_open(app->renderer, fpath, app->cfg.font_size);
+    app->font = ff_font_open(fpath, app->cfg.font_size);
     int small_px = app->cfg.font_size > 3 ? app->cfg.font_size - 2 : app->cfg.font_size;
-    app->font_small = ff_font_open(app->renderer, fpath, small_px);
+    app->font_small = ff_font_open(fpath, small_px);
     if (!app->font || !app->font_small) {
         fprintf(stderr, "Failed to load font %s\n", fpath);
         if (app->font) {
@@ -184,14 +216,16 @@ int ff_app_init(struct ff_app *app, const char *config_path_override, const char
         if (app->font_small) {
             ff_font_close(app->font_small);
         }
-        SDL_DestroyRenderer(app->renderer);
-        SDL_DestroyWindow(app->window);
-        SDL_Quit();
+        fast_xwin_destroy(app->win);
+        fast_x11_close(app->x);
+        app->win = NULL;
+        app->x = NULL;
         free(app->current_path);
         return -1;
     }
 
-    SDL_GetWindowSize(app->window, &app->win_w, &app->win_h);
+    app->win_w = app->canvas->width;
+    app->win_h = app->canvas->height;
     ff_app_sidebar_init(app);
     snprintf(app->path_edit, sizeof(app->path_edit), "%s", app->current_path);
     history_push(app, app->current_path);
@@ -208,6 +242,14 @@ int ff_app_init(struct ff_app *app, const char *config_path_override, const char
         }
     }
     return 0;
+}
+
+/* Guarda la carpeta actual para la próxima vez que se abra la aplicación. */
+void ff_app_remember_dir(struct ff_app *app)
+{
+    if (app->config_path[0] && app->current_path && app->current_path[0]) {
+        (void)ff_config_save_key(app->config_path, "last_path", app->current_path);
+    }
 }
 
 void ff_app_destroy(struct ff_app *app)
@@ -229,13 +271,13 @@ void ff_app_destroy(struct ff_app *app)
     if (app->font_small) {
         ff_font_close(app->font_small);
     }
-    if (app->renderer) {
-        SDL_DestroyRenderer(app->renderer);
+    ff_icons_free();
+    if (app->win) {
+        fast_xwin_destroy(app->win);
     }
-    if (app->window) {
-        SDL_DestroyWindow(app->window);
+    if (app->x) {
+        fast_x11_close(app->x);
     }
-    SDL_Quit();
 }
 
 void ff_app_sidebar_init(struct ff_app *app)
@@ -271,10 +313,134 @@ void ff_app_sidebar_init(struct ff_app *app)
                 snprintf(path, sizeof(path), "%s/%s", home, defs[i].fallback);
             }
         }
+        /* Solo carpetas que existen: un enlace a una carpeta ausente daría error. */
+        struct stat st;
+        if (defs[i].env != NULL && (stat(path, &st) != 0 || !S_ISDIR(st.st_mode))) {
+            continue;
+        }
         struct ff_sidebar_item *it = &app->sidebar[app->sidebar_count++];
         snprintf(it->label, sizeof(it->label), "%s", defs[i].label);
         snprintf(it->path, sizeof(it->path), "%s", path);
     }
+}
+
+/* ---------- Orden de los elementos ---------- */
+
+/* El comparador de qsort no recibe contexto: el orden activo va en estas variables
+ * y solo se leen dentro de sort_entries. */
+static enum ff_sort g_sort_by = FF_SORT_NAME;
+static bool g_sort_desc = false;
+
+static int cmp_entries(const void *pa, const void *pb)
+{
+    const struct ff_entry *a = pa;
+    const struct ff_entry *b = pb;
+    if (a->is_dir != b->is_dir) {
+        return a->is_dir ? -1 : 1; /* las carpetas van siempre primero */
+    }
+    int r = 0;
+    switch (g_sort_by) {
+    case FF_SORT_SIZE:
+        r = a->size < b->size ? -1 : (a->size > b->size);
+        break;
+    case FF_SORT_MODIFIED:
+        r = a->modified < b->modified ? -1 : (a->modified > b->modified);
+        break;
+    case FF_SORT_KIND:
+        r = (int)a->kind - (int)b->kind;
+        break;
+    default:
+        break;
+    }
+    if (r == 0) {
+        r = strcasecmp(a->name, b->name);
+        if (r == 0) {
+            r = strcmp(a->name, b->name);
+        }
+    }
+    return g_sort_desc ? -r : r;
+}
+
+static void sort_entries(struct ff_app *app)
+{
+    g_sort_by = app->sort_by;
+    g_sort_desc = app->sort_desc;
+    if (app->entry_count > 1) {
+        qsort(app->entries, app->entry_count, sizeof(*app->entries), cmp_entries);
+    }
+}
+
+void ff_app_set_view(struct ff_app *app, enum ff_view view)
+{
+    if (app->view == view) {
+        return;
+    }
+    app->view = view;
+    app->scroll_offset = 0.0f;
+    static const char *const names[] = {"grid", "list", "detail"};
+    if (app->config_path[0] != '\0') {
+        (void)ff_config_save_key(app->config_path, "view", names[view]);
+    }
+    ff_app_mark_dirty(app);
+}
+
+static void select_add(struct ff_app *app, size_t idx)
+{
+    if (app->sel_count == app->sel_cap) {
+        size_t ncap = app->sel_cap ? app->sel_cap * 2 : 8;
+        size_t *nsel = (size_t *)realloc(app->selected, ncap * sizeof(*nsel));
+        if (!nsel) {
+            return;
+        }
+        app->selected = nsel;
+        app->sel_cap = ncap;
+    }
+    app->selected[app->sel_count++] = idx;
+}
+
+/* Pulsar la misma columna invierte el orden. La selección se recuerda por ruta,
+ * porque el orden cambia las posiciones de los elementos. */
+void ff_app_sort_by(struct ff_app *app, enum ff_sort by)
+{
+    size_t n = app->sel_count;
+    char **paths = n ? (char **)calloc(n, sizeof(*paths)) : NULL;
+    for (size_t i = 0; paths && i < n; i++) {
+        const char *p = app->entries[app->selected[i]].path;
+        size_t len = strlen(p);
+        paths[i] = (char *)malloc(len + 1);
+        if (paths[i]) {
+            memcpy(paths[i], p, len + 1);
+        }
+    }
+
+    if (app->sort_by == by) {
+        app->sort_desc = !app->sort_desc;
+    } else {
+        app->sort_by = by;
+        app->sort_desc = false;
+    }
+    sort_entries(app);
+
+    ff_app_clear_selection(app);
+    app->cursor = 0;
+    bool first = true;
+    for (size_t i = 0; paths && i < app->entry_count; i++) {
+        for (size_t k = 0; k < n; k++) {
+            if (paths[k] && strcmp(app->entries[i].path, paths[k]) == 0) {
+                select_add(app, i);
+                if (first) {
+                    app->cursor = i;
+                    first = false;
+                }
+                break;
+            }
+        }
+    }
+    for (size_t k = 0; k < n; k++) {
+        free(paths ? paths[k] : NULL);
+    }
+    free(paths);
+    ff_app_mark_dirty(app);
 }
 
 int ff_app_refresh(struct ff_app *app)
@@ -295,17 +461,11 @@ int ff_app_refresh(struct ff_app *app)
         ff_app_mark_dirty(app);
         return -1;
     }
+    sort_entries(app);
     ff_app_clear_selection(app);
     app->cursor = 0;
     app->scroll_offset = 0.0f;
     snprintf(app->path_edit, sizeof(app->path_edit), "%s", app->current_path);
-    if (!app->status_msg[0]) {
-        char msg[256];
-        snprintf(msg, sizeof(msg), "%lu items", (unsigned long)app->entry_count);
-        ff_app_set_status(app, msg);
-    } else {
-        ff_app_mark_dirty(app);
-    }
     ff_app_mark_dirty(app);
     return 0;
 }
@@ -334,7 +494,7 @@ int ff_app_navigate(struct ff_app *app, const char *path)
     free(app->current_path);
     app->current_path = dup;
     app->search[0] = '\0';
-    app->status_msg[0] = '\0';
+    fast_status_clear(&app->status);
     history_push(app, app->current_path);
     app->menu_open = false;
     return ff_app_refresh(app);
@@ -695,6 +855,106 @@ int ff_app_open_file_external(const char *path)
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
     }
+    return 0;
+}
+
+static bool name_ends(const char *s, const char *suffix)
+{
+    size_t a = strlen(s), b = strlen(suffix);
+    return b <= a && strcasecmp(s + a - b, suffix) == 0;
+}
+
+/* Sufijo de comprimido reconocido en el nombre, o NULL. */
+static const char *archive_suffix(const char *name)
+{
+    static const char *const suffixes[] = {".tar.gz", ".tar.xz", ".tar.bz2", ".tgz", ".txz",
+                                           ".tbz2",   ".zip",    ".tar"};
+    for (size_t i = 0; i < sizeof suffixes / sizeof suffixes[0]; i++) {
+        if (name_ends(name, suffixes[i])) {
+            return suffixes[i];
+        }
+    }
+    return NULL;
+}
+
+bool ff_app_is_archive(const struct ff_app *app, size_t idx)
+{
+    if (idx >= app->entry_count || app->entries[idx].is_dir) {
+        return false;
+    }
+    return archive_suffix(app->entries[idx].name) != NULL;
+}
+
+int ff_app_extract_archive(struct ff_app *app, size_t idx)
+{
+    if (!ff_app_is_archive(app, idx)) {
+        return -1;
+    }
+    const struct ff_entry *e = &app->entries[idx];
+    const char *suffix = archive_suffix(e->name);
+    size_t base_len = strlen(e->name) - strlen(suffix);
+    char base[256];
+    if (base_len == 0 || base_len >= sizeof base) {
+        ff_app_set_error(app, "Cannot extract", "Name too long");
+        return -1;
+    }
+    memcpy(base, e->name, base_len);
+    base[base_len] = '\0';
+
+    char dest[PATH_MAX];
+    int n = snprintf(dest, sizeof dest, "%s/%s", app->current_path, base);
+    if (n <= 0 || (size_t)n >= sizeof dest) {
+        ff_app_set_error(app, "Cannot extract", "Path too long");
+        return -1;
+    }
+    /* Nunca se sobrescribe: el destino debe ser nuevo. */
+    if (ff_exists(dest)) {
+        ff_app_set_error(app, "Cannot extract", "A file or folder with that name already exists");
+        return -1;
+    }
+    if (ff_create_directory(dest) != 0) {
+        ff_app_set_error(app, "Cannot extract", ff_strerror(errno));
+        return -1;
+    }
+
+    /* Sin shell: los argumentos van separados. Doble fork para no dejar zombis. */
+    char *argv_zip[] = {"unzip", "-q", "-n", e->path, "-d", dest, NULL};
+    char *argv_tar[] = {"tar", "-xf", e->path, "-C", dest, NULL};
+    bool zip = name_ends(e->name, ".zip");
+    pid_t pid = fork();
+    if (pid < 0) {
+        ff_app_set_error(app, "Cannot extract", ff_strerror(errno));
+        return -1;
+    }
+    if (pid == 0) {
+        pid_t g = fork();
+        if (g < 0) {
+            _exit(127);
+        }
+        if (g > 0) {
+            _exit(0);
+        }
+        (void)setsid();
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            (void)dup2(devnull, STDIN_FILENO);
+            (void)dup2(devnull, STDOUT_FILENO);
+            (void)dup2(devnull, STDERR_FILENO);
+            if (devnull > 2) {
+                close(devnull);
+            }
+        }
+        if (zip) {
+            execvp("unzip", argv_zip);
+        } else {
+            execvp("tar", argv_tar);
+        }
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    ff_app_set_status(app, "Extracting in the background...");
     return 0;
 }
 

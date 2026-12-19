@@ -2,7 +2,7 @@
 
 Minimalist, fast, keyboard-friendly graphical file manager for Linux.
 
-Small C codebase (~3.2k lines in `src/`) built on **SDL3 + FreeType + POSIX**, with event-driven rendering (~0% idle CPU), safe filesystem operations, and zero background daemons.
+Small C codebase (~3.2k lines in `src/`) built on **libfast (X11 + FreeType) + POSIX**, with event-driven rendering (~0% idle CPU), safe filesystem operations, and zero background daemons.
 
 > Built by [IdeaForgePR](https://github.com/IdeaForgePR) — also featured in the author's personal portfolio.
 
@@ -36,21 +36,24 @@ Small C codebase (~3.2k lines in `src/`) built on **SDL3 + FreeType + POSIX**, w
 ## Tech stack
 
 - Language: **C17**
-- UI/render/input: **SDL3**
+- UI/render/input: **libfast-x11** (XCB + MIT-SHM, sin SDL)
 - Text: **FreeType** (glyph cache, 1024 entries)
 - Filesystem: **POSIX** (`opendir`/`readdir`, `stat`/`lstat`, `mkdir`/`rename`/`unlink`)
 - Build: **CMake ≥ 3.22** + `pkg-config`
-- Quality gates: `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Wformat=2 -Werror`, ASan+UBSan, LSan suppressions only for third-party SDL/dbus/drm singletons
+- Quality gates: `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Wformat=2 -Werror`, ASan+UBSan
 
 ## Quick start
 
 ### Dependencies (Ubuntu/Debian)
 
 ```bash
-sudo apt install build-essential cmake pkg-config libsdl3-dev libfreetype-dev
+sudo apt install build-essential cmake pkg-config libxcb1-dev libxcb-shm0-dev libxcb-shape0-dev libfreetype-dev
 ```
 
 ### Build & run
+
+FastFiles compila con libfast desde `FF_LIBFAST_DIR` (por defecto `~/OSDEV/libfast`). Si su copia está en otra carpeta: `-DFF_LIBFAST_DIR=/ruta/a/libfast`.
+
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -100,20 +103,20 @@ src/
   main.c    # CLI (--help/--version/--config/PATH) + event-driven main loop
   app.c/h   # central state, navigation history, clipboard, ops (create/rename/delete/copy/move)
   fs.c/h    # POSIX filesystem layer: list/sort/filter, safe delete/copy/move
-  ui.c/h    # SDL3 rendering: header, sidebar, grid, status, menu, dialogs + hit-testing
-  input.c/h # SDL event -> app actions (keyboard, mouse, text input, scrolling)
+  ui.c/h    # rendering (libfast canvas): header, sidebar, grid, status, menu, dialogs + hit-testing
+  input.c/h # FfEvent -> app actions (keyboard, mouse, text input, scrolling); main.c traduce X11
   config.c/h# key=value config loader
-  font.c/h  # FreeType wrapper with glyph cache + UTF-8 decode
+  font.c/h  # wrapper de FastFont (libfast, FreeType) + truncado con "..."
+  gfx.c/h   # primitivas de dibujo y recorte sobre FastCanvas
 tests/
   test_fs.c   # filesystem unit tests
-  test_app.c  # headless app-layer tests (SDL offscreen driver)
-  lsan.supp   # LSan suppressions for SDL/dbus/drm only
+  test_app.c  # app-layer tests (necesitan DISPLAY; sin pantalla se omiten)
 fastfiles.desktop  # XDG desktop entry
 ```
 
 Design notes:
 
-- `main.c`: `SDL_WaitEventTimeout(250ms)` + `dirty` flag — renders only on state change; cursor blink re-renders only when a text field/dialog is visible.
+- `main.c`: `poll()` sobre el fd de X11 (250 ms) + `dirty` flag — renders only on state change; cursor blink re-renders only when a text field/dialog is visible.
 - `ui.c`: renders only visible grid cells (`scroll_offset`, early `continue` for off-screen rows); handles 50k-file dirs without 50k UI objects.
 - `fs.c`: flat `realloc` array (`64 → *2`), `qsort` dirs-first; recursive delete/copy never follow symlinks (`lstat` + `readlink` recreate).
 - No threads, no network, no indexing daemon in V1.
@@ -144,4 +147,4 @@ MIT — see [LICENSE](LICENSE).
 
 - Personal portfolio: _TODO: add your portfolio URL_
 - Company: **IdeaForgePR** — _TODO: add company portfolio URL_
-- Project: FastFiles — minimalist Linux file manager (C17, SDL3, FreeType, CMake)
+- Project: FastFiles — minimalist Linux file manager (C17, libfast X11, FreeType, CMake)

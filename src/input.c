@@ -7,7 +7,7 @@
 
 void ff_input_clamp_scroll(struct ff_app *app)
 {
-    SDL_Rect v;
+    FfRect v;
     ui_file_view_rect(app, &v);
     int cols = 1, cw = 112, ch = 100;
     int rows = ui_content_rows(app, &cols, &cw, &ch);
@@ -26,7 +26,7 @@ void ff_input_clamp_scroll(struct ff_app *app)
 
 static void ensure_cursor_visible(struct ff_app *app)
 {
-    SDL_Rect v;
+    FfRect v;
     ui_file_view_rect(app, &v);
     int cols = 1, cw = 112, ch = 100;
     ui_content_rows(app, &cols, &cw, &ch);
@@ -78,7 +78,7 @@ static void open_dialog_new_folder(struct ff_app *app)
     app->focus = FF_FOCUS_DIALOG;
     app->dialog_input[0] = '\0';
     app->menu_open = false;
-    SDL_StartTextInput(app->window);
+    (void)0;
     ff_app_mark_dirty(app);
 }
 
@@ -92,7 +92,7 @@ static void open_dialog_rename(struct ff_app *app, size_t idx)
     app->focus = FF_FOCUS_DIALOG;
     snprintf(app->dialog_input, sizeof(app->dialog_input), "%s", app->entries[idx].name);
     app->menu_open = false;
-    SDL_StartTextInput(app->window);
+    (void)0;
     ff_app_mark_dirty(app);
 }
 
@@ -189,7 +189,7 @@ static void close_dialog(struct ff_app *app, bool restore_text_input)
     if (app->focus != FF_FOCUS_PATH && app->focus != FF_FOCUS_SEARCH &&
         app->focus != FF_FOCUS_DIALOG) {
         if (!restore_text_input) {
-            SDL_StopTextInput(app->window);
+            (void)0;
         }
     }
     ff_app_mark_dirty(app);
@@ -203,9 +203,9 @@ static void dialog_confirm(struct ff_app *app)
             ff_app_create_folder(app, app->dialog_input);
         }
         close_dialog(app, false);
-        SDL_StopTextInput(app->window);
+        (void)0;
         if (app->focus == FF_FOCUS_FILES) {
-            SDL_StopTextInput(app->window);
+            (void)0;
         }
         break;
     case FF_DLG_RENAME: {
@@ -214,7 +214,7 @@ static void dialog_confirm(struct ff_app *app)
             ff_app_rename_index(app, idx, app->dialog_input);
         }
         close_dialog(app, false);
-        SDL_StopTextInput(app->window);
+        (void)0;
         break;
     }
     case FF_DLG_CONFIRM_DELETE:
@@ -281,6 +281,11 @@ static void dispatch_menu(struct ff_app *app, int action)
     case FF_MENU_REFRESH:
         (void)ff_app_refresh(app);
         break;
+    case FF_MENU_EXTRACT:
+        if (target >= 0) {
+            (void)ff_app_extract_archive(app, (size_t)target);
+        }
+        break;
     default:
         break;
     }
@@ -292,7 +297,7 @@ static void focus_path(struct ff_app *app)
     app->focus = FF_FOCUS_PATH;
     snprintf(app->path_edit, sizeof(app->path_edit), "%s", app->current_path);
     app->path_editing = true;
-    SDL_StartTextInput(app->window);
+    (void)0;
     ff_app_mark_dirty(app);
 }
 
@@ -300,7 +305,7 @@ static void focus_search(struct ff_app *app)
 {
     app->prev_focus = app->focus;
     app->focus = FF_FOCUS_SEARCH;
-    SDL_StartTextInput(app->window);
+    (void)0;
     ff_app_mark_dirty(app);
 }
 
@@ -308,30 +313,30 @@ static void focus_files(struct ff_app *app)
 {
     app->focus = FF_FOCUS_FILES;
     app->path_editing = false;
-    SDL_StopTextInput(app->window);
+    (void)0;
     ff_app_mark_dirty(app);
 }
 
-static void handle_key(struct ff_app *app, const SDL_Event *e)
+static void handle_key(struct ff_app *app, const FfEvent *e)
 {
-    SDL_Keycode kc = e->key.key;
-    SDL_Keymod mod = e->key.mod;
-    bool ctrl = (mod & SDL_KMOD_CTRL) != 0;
-    bool shift = (mod & SDL_KMOD_SHIFT) != 0;
+    uint32_t kc = e->key;
+    uint16_t mod = e->mod;
+    bool ctrl = (mod & FF_MOD_CTRL) != 0;
+    bool shift = (mod & FF_MOD_SHIFT) != 0;
 
     /* Dialog focus: limited keys */
     if (app->focus == FF_FOCUS_DIALOG) {
-        if (kc == SDLK_ESCAPE) {
+        if (kc == FF_KS_ESCAPE) {
             close_dialog(app, false);
-            SDL_StopTextInput(app->window);
+            (void)0;
             return;
         }
-        if (kc == SDLK_RETURN || kc == SDLK_KP_ENTER) {
+        if (kc == FF_KS_RETURN || kc == FF_KS_KP_ENTER) {
             dialog_confirm(app);
             return;
         }
         if (app->dialog == FF_DLG_NEW_FOLDER || app->dialog == FF_DLG_RENAME) {
-            if (kc == SDLK_BACKSPACE) {
+            if (kc == FF_KS_BACKSPACE) {
                 utf8_backspace(app->dialog_input);
                 ff_app_mark_dirty(app);
                 return;
@@ -343,57 +348,70 @@ static void handle_key(struct ff_app *app, const SDL_Event *e)
     /* Global shortcuts with Ctrl */
     if (ctrl && !shift) {
         switch (kc) {
-        case SDLK_L:
+        case 'l':
             focus_path(app);
             return;
-        case SDLK_F:
+        case 'f':
             focus_search(app);
             return;
-        case SDLK_C:
+        case 'c':
             ff_app_clipboard_copy(app);
             return;
-        case SDLK_X:
+        case 'x':
             ff_app_clipboard_cut(app);
             return;
-        case SDLK_V:
+        case 'v':
             (void)ff_app_clipboard_paste(app);
             return;
-        case SDLK_A:
+        case 'a':
             ff_app_select_all(app);
             ff_app_mark_dirty(app);
             return;
-        case SDLK_H:
+        case 'h':
             app->show_hidden = !app->show_hidden;
             (void)ff_app_refresh(app);
             ff_app_set_status(app, app->show_hidden ? "Hidden files shown" : "Hidden files hidden");
             return;
-        case SDLK_Q:
+        case 'q':
             app->quit = true;
             return;
         default:
             break;
         }
     }
-    if (ctrl && shift && kc == SDLK_N) {
+    if (ctrl && shift && kc == 'n') {
         open_dialog_new_folder(app);
         return;
     }
 
+    /* Vistas y orden desde el teclado, con el foco en la lista de archivos:
+     * 1/2/3 cambian la vista; s cambia la columna de orden (y con ella el sentido). */
+    if (app->focus == FF_FOCUS_FILES && !ctrl) {
+        if (kc == '1' || kc == '2' || kc == '3') {
+            ff_app_set_view(app, (enum ff_view)(kc - '1'));
+            return;
+        }
+        if (kc == 's') {
+            ff_app_sort_by(app, (enum ff_sort)((app->sort_by + 1) % 4));
+            return;
+        }
+    }
+
     /* Path field */
     if (app->focus == FF_FOCUS_PATH) {
-        if (kc == SDLK_ESCAPE) {
+        if (kc == FF_KS_ESCAPE) {
             focus_files(app);
             snprintf(app->path_edit, sizeof(app->path_edit), "%s", app->current_path);
             return;
         }
-        if (kc == SDLK_RETURN || kc == SDLK_KP_ENTER) {
+        if (kc == FF_KS_RETURN || kc == FF_KS_KP_ENTER) {
             char tmp[4096];
             snprintf(tmp, sizeof(tmp), "%s", app->path_edit);
             focus_files(app);
             (void)ff_app_navigate(app, tmp);
             return;
         }
-        if (kc == SDLK_BACKSPACE) {
+        if (kc == FF_KS_BACKSPACE) {
             utf8_backspace(app->path_edit);
             ff_app_mark_dirty(app);
             return;
@@ -403,17 +421,17 @@ static void handle_key(struct ff_app *app, const SDL_Event *e)
 
     /* Search field */
     if (app->focus == FF_FOCUS_SEARCH) {
-        if (kc == SDLK_ESCAPE) {
+        if (kc == FF_KS_ESCAPE) {
             app->search[0] = '\0';
             focus_files(app);
             (void)ff_app_refresh(app);
             return;
         }
-        if (kc == SDLK_RETURN || kc == SDLK_KP_ENTER) {
+        if (kc == FF_KS_RETURN || kc == FF_KS_KP_ENTER) {
             focus_files(app);
             return;
         }
-        if (kc == SDLK_BACKSPACE) {
+        if (kc == FF_KS_BACKSPACE) {
             utf8_backspace(app->search);
             (void)ff_app_refresh(app);
             return;
@@ -423,9 +441,9 @@ static void handle_key(struct ff_app *app, const SDL_Event *e)
 
     /* Files focus */
     switch (kc) {
-    case SDLK_Q:
+    case 'q':
         break;
-    case SDLK_ESCAPE:
+    case FF_KS_ESCAPE:
         if (app->menu_open) {
             app->menu_open = false;
             ff_app_mark_dirty(app);
@@ -437,20 +455,20 @@ static void handle_key(struct ff_app *app, const SDL_Event *e)
             ff_app_mark_dirty(app);
         }
         return;
-    case SDLK_RETURN:
-    case SDLK_KP_ENTER:
+    case FF_KS_RETURN:
+    case FF_KS_KP_ENTER:
         if (app->entry_count > 0) {
             size_t idx = app->sel_count > 0 ? app->selected[app->sel_count - 1] : app->cursor;
             (void)ff_app_open_index(app, idx);
         }
         return;
-    case SDLK_BACKSPACE:
+    case FF_KS_BACKSPACE:
         (void)ff_app_up(app);
         return;
-    case SDLK_F5:
+    case FF_KS_F5:
         (void)ff_app_refresh(app);
         return;
-    case SDLK_F2: {
+    case FF_KS_F2: {
         size_t idx = app->sel_count > 0 ? app->selected[app->sel_count - 1] : app->cursor;
         if (app->entry_count > 0) {
             ff_app_select_only(app, idx);
@@ -458,10 +476,10 @@ static void handle_key(struct ff_app *app, const SDL_Event *e)
         }
         return;
     }
-    case SDLK_DELETE:
+    case FF_KS_DELETE:
         open_dialog_confirm_delete(app);
         return;
-    case SDLK_LEFT:
+    case FF_KS_LEFT:
         if (ctrl) {
             (void)ff_app_back(app);
             return;
@@ -482,7 +500,7 @@ static void handle_key(struct ff_app *app, const SDL_Event *e)
             ff_app_mark_dirty(app);
         }
         return;
-    case SDLK_RIGHT:
+    case FF_KS_RIGHT:
         if (ctrl) {
             (void)ff_app_forward(app);
             return;
@@ -503,7 +521,7 @@ static void handle_key(struct ff_app *app, const SDL_Event *e)
             ff_app_mark_dirty(app);
         }
         return;
-    case SDLK_UP:
+    case FF_KS_UP:
         if (app->entry_count == 0) {
             return;
         }
@@ -514,7 +532,7 @@ static void handle_key(struct ff_app *app, const SDL_Event *e)
         ensure_cursor_visible(app);
         ff_app_mark_dirty(app);
         return;
-    case SDLK_DOWN:
+    case FF_KS_DOWN:
         if (app->entry_count == 0) {
             return;
         }
@@ -530,46 +548,44 @@ static void handle_key(struct ff_app *app, const SDL_Event *e)
     }
 }
 
-void ff_input_handle_event(struct ff_app *app, const SDL_Event *e)
+void ff_input_handle_event(struct ff_app *app, const FfEvent *e)
 {
     switch (e->type) {
-    case SDL_EVENT_QUIT:
+    case FF_EV_QUIT:
         app->quit = true;
         break;
-    case SDL_EVENT_WINDOW_RESIZED:
-        app->win_w = e->window.data1;
-        app->win_h = e->window.data2;
+    case FF_EV_RESIZE:
+        app->win_w = e->w;
+        app->win_h = e->h;
         ff_input_clamp_scroll(app);
         ff_app_mark_dirty(app);
         break;
-    case SDL_EVENT_WINDOW_EXPOSED:
+    case FF_EV_EXPOSE:
         ff_app_mark_dirty(app);
         break;
-    case SDL_EVENT_MOUSE_WHEEL: {
-        SDL_Rect v;
+    case FF_EV_WHEEL: {
+        FfRect v;
         ui_file_view_rect(app, &v);
-        float mx = 0.0f, my = 0.0f;
-        (void)SDL_GetMouseState(&mx, &my);
-        if (mx >= (float)v.x && mx < (float)(v.x + v.w) && my >= (float)v.y &&
-            my < (float)(v.y + v.h)) {
-            app->scroll_offset -= e->wheel.y * 60.0f;
+        int mx = e->x, my = e->y;
+        if (mx >= v.x && mx < v.x + v.w && my >= v.y && my < v.y + v.h) {
+            app->scroll_offset -= (float)e->wheel * 60.0f;
             ff_input_clamp_scroll(app);
             ff_app_mark_dirty(app);
         }
         break;
     }
-    case SDL_EVENT_MOUSE_BUTTON_DOWN: {
-        int mx = (int)e->button.x;
-        int my = (int)e->button.y;
-        Uint8 btn = e->button.button;
-        int clicks = (int)e->button.clicks;
+    case FF_EV_BUTTON: {
+        int mx = e->x;
+        int my = e->y;
+        int btn = e->button;
+        int clicks = e->clicks;
 
         /* dialog clicks first */
         if (app->dialog != FF_DLG_NONE) {
             int b = ui_dialog_button_at(app, mx, my);
             if (b == 0) {
                 close_dialog(app, false);
-                SDL_StopTextInput(app->window);
+                (void)0;
             } else if (b == 1) {
                 dialog_confirm(app);
             }
@@ -586,9 +602,9 @@ void ff_input_handle_event(struct ff_app *app, const SDL_Event *e)
             }
             break;
         }
-        if (btn == SDL_BUTTON_RIGHT) {
+        if (btn == 3) {
             /* context menu only applies to the file view */
-            SDL_Rect v;
+            FfRect v;
             ui_file_view_rect(app, &v);
             if (mx < v.x || mx >= v.x + v.w || my < v.y || my >= v.y + v.h) {
                 break;
@@ -604,10 +620,10 @@ void ff_input_handle_event(struct ff_app *app, const SDL_Event *e)
             ff_app_mark_dirty(app);
             break;
         }
-        if (btn != SDL_BUTTON_LEFT) {
+        if (btn != 1) {
             break;
         }
-        SDL_Rect back, fwd, up, path, search;
+        FfRect back, fwd, up, path, search;
         ui_header_rects(app, &back, &fwd, &up, &path, &search);
         if (mx >= back.x && mx < back.x + back.w && my >= back.y && my < back.y + back.h) {
             (void)ff_app_back(app);
@@ -622,6 +638,11 @@ void ff_input_handle_event(struct ff_app *app, const SDL_Event *e)
             break;
         }
         if (mx >= path.x && mx < path.x + path.w && my >= path.y && my < path.y + path.h) {
+            char crumb[4096];
+            if (app->focus != FF_FOCUS_PATH && ui_crumb_hit(app, mx, my, crumb, sizeof crumb)) {
+                (void)ff_app_navigate(app, crumb);
+                break;
+            }
             focus_path(app);
             break;
         }
@@ -636,6 +657,24 @@ void ff_input_handle_event(struct ff_app *app, const SDL_Event *e)
             (void)ff_app_navigate(app, app->sidebar[(size_t)si].path);
             break;
         }
+        int dc = ui_detail_column_at(app, mx, my);
+        if (dc >= 0) {
+            static const enum ff_sort by[4] = {FF_SORT_NAME, FF_SORT_SIZE, FF_SORT_MODIFIED, FF_SORT_KIND};
+            ff_app_sort_by(app, by[dc]);
+            break;
+        }
+        int vi = -1;
+        for (int k = 0; k < 3; k++) {
+            FfRect vb;
+            ui_view_button_rect(app, k, &vb);
+            if (mx >= vb.x && mx < vb.x + vb.w && my >= vb.y && my < vb.y + vb.h) {
+                vi = k;
+            }
+        }
+        if (vi >= 0) {
+            ff_app_set_view(app, (enum ff_view)vi);
+            break;
+        }
         int fi = ui_file_index_at(app, mx, my);
         if (fi >= 0) {
             if (app->focus != FF_FOCUS_FILES) {
@@ -647,7 +686,7 @@ void ff_input_handle_event(struct ff_app *app, const SDL_Event *e)
                 (void)ff_app_open_index(app, (size_t)fi);
             }
         } else {
-            SDL_Rect v;
+            FfRect v;
             ui_file_view_rect(app, &v);
             if (mx >= v.x && my >= v.y && mx < v.x + v.w && my < v.y + v.h) {
                 if (app->focus != FF_FOCUS_FILES) {
@@ -660,11 +699,11 @@ void ff_input_handle_event(struct ff_app *app, const SDL_Event *e)
         }
         break;
     }
-    case SDL_EVENT_KEY_DOWN:
+    case FF_EV_KEY:
         handle_key(app, e);
         break;
-    case SDL_EVENT_TEXT_INPUT: {
-        const char *t = e->text.text;
+    case FF_EV_TEXT: {
+        const char *t = e->text;
         if (!t || !t[0]) {
             break;
         }
